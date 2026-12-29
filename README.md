@@ -76,3 +76,6 @@ Until `RESEND_API_KEY` is set, the tour button just opens a text to Joseph inste
 Each row in the Airtable **Client Lists** table is served as a client page at `/<Link name>`. A scheduled Claude task fills the table when "Custom List" is checked on a Pipedrive deal. New rows show within about 10 seconds. Set a row's Status to **Off** to take its page down. The site only reads the table, so no new Railway variables are needed. Set `AIRTABLE_LISTS_TABLE_ID` to an empty value to turn this off.
 
 Specials whose dates have all passed are left off client pages.
+
+## Claude connector (MCP)
+In Claude, add a custom connector with the URL `https://<this site>/mcp`, then sign in with `SITE_USER` and `SITE_PASSWORD`. No new Railway variables are needed. Only Claude's own sign-in address is accepted. Tools: list_areas, search_apartments, create_client_list, find_client_lists, update_client_list. It can't text or email. Changing `SITE_PASSWORD` (or `SHARE_SECRET`) signs every connector out. If `PUBLIC_URL` is set, use that address for the connector.

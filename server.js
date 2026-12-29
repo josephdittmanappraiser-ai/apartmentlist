@@ -37,13 +37,15 @@ const F = {
   occ: "fldazHEFcLBbB8aqK", units: "fld8wMwlvAMe67wif", beds: "fldUwWjL1Te9Ugcj5",
   studio: "fldVNxRPq1fRPAjax", br1: "fldl63UzW95QBmiJP", br2: "flde6AaxrP6mIIwrT", br3: "fldno3hIZDrelVRoM", br4: "fldZGg3CzjMKbKMmZ",
   status: "fldDpDOkTA5nRVZLF", sources: "fld7yUkKJiPBsPIRV", special: "fldo77xReQSwCOGNH", site: "fldeiZW6IZqFgW7A9",
-  notes: "fldriI8EJNrS8nX4D", type: "fldCEQUbgTjLVqIiS", photos: "fldh4c0qhPVS5LyX7",
+  notes: "fldriI8EJNrS8nX4D", type: "fldCEQUbgTjLVqIiS", building: "fldorxWy5NuO2KYkf", styles: "fldVv0yMr6DIFzKiM", amenities: "fldJPvDMel5GnzEqf", photos: "fldh4c0qhPVS5LyX7",
 };
 
 const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", true);
 app.use(express.json({ limit: "20kb" }));
+
+const baseUrl = (req) => (PUBLIC_URL || `${req.protocol}://${req.get("host")}`).replace(/\/$/, "");
 
 // --- Public client share pages (no login; never include commission or notes) ---
 const SECRET = SHARE_SECRET || SITE_PASSWORD;
@@ -69,7 +71,7 @@ if (LINKS_FILE) {
   console.log(`Short links on: ${Object.keys(links).length} saved in ${LINKS_FILE}`);
 } else console.log("Short links off: attach a Railway volume to turn them on");
 function saveLinks() { const tmp = LINKS_FILE + ".tmp"; fs.writeFileSync(tmp, JSON.stringify(links)); fs.renameSync(tmp, LINKS_FILE); }
-const RESERVED = new Set(["api", "s", "healthz", "share", "index", "login", "admin", "static", "public", "favicon", "robots", "assets"]);
+const RESERVED = new Set(["api", "s", "healthz", "share", "index", "login", "admin", "static", "public", "favicon", "robots", "assets", "mcp", "oauth"]);
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/;
 const slugify = (v) => String(v || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
 // --- Automatic lists: rows in the Airtable "Client Lists" table -> client pages, no login or token needed ---
@@ -110,7 +112,7 @@ async function resolve(id) {
   id = String(id || "");
   if (id.includes(".")) return { t: readToken(id), tok: id, slug: "" };
   const slug = id.toLowerCase();
-  if (Object.hasOwn(links, slug)) return { t: readToken(links[slug].tok), tok: links[slug].tok, slug };
+  if (Object.hasOwn(links, slug)) return links[slug].off ? { t: null } : { t: readToken(links[slug].tok), tok: links[slug].tok, slug };
   return { t: await autoList(slug), slug };
 }
 
@@ -220,6 +222,8 @@ const safeEq = (a, b) => {
   const x = Buffer.from(String(a)), y = Buffer.from(String(b));
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
+const checkLogin = (u, p) => { const a = safeEq(u, SITE_USER), b = safeEq(p, SITE_PASSWORD); return a && b; };
+require("./mcp")(app, { secret: `${SECRET}\0${SITE_PASSWORD}`, checkLogin, baseUrl, getData, createList, findLists, updateList, brand: BRAND_NAME });
 app.get("/:slug", async (req, res, next) => {
   const s = req.params.slug.toLowerCase();
   if (!Object.hasOwn(links, s) && !(await autoList(s))) return next();
@@ -314,7 +318,7 @@ function toProperty(rec) {
     spc: f[F.special] || "",
     nt: f[F.notes] || "",
     url: (f[F.site] || "").trim(),
-    type: sel(f[F.type]),
+    type: sel(f[F.type]), bt: sel(f[F.building]), us: (f[F.styles] || []).map(sel), am: (f[F.amenities] || []).map(sel),
     ph: photos,
     vid: findVideos(f),
   };
@@ -335,38 +339,66 @@ async function getData(force) {
   return cache.pending;
 }
 
-// Create a share link (team only — behind the login)
-app.post("/api/shares", (req, res) => {
-  const { ids, client = "", clientEmail = "", clientPhone = "", note = "", br = -1, slug = "" } = req.body || {};
-  if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ error: "Pick at least one property." });
-  if (String(client).trim().length < 2) return res.status(400).json({ error: "Enter the client's name so tour requests are tied to them." });
+// Make a client list. Used by the team page and by the Claude connector (mcp.js).
+function createList(req, input, extra = {}) {
+  const { ids, client = "", clientEmail = "", clientPhone = "", note = "", br = -1, slug = "" } = input || {};
+  const fail = (status, error) => ({ status, body: { error } });
+  if (!Array.isArray(ids) || !ids.length) return fail(400, "Pick at least one property.");
+  if (String(client).trim().length < 2) return fail(400, "Enter the client's name so tour requests are tied to them.");
   const clean = [...new Set(ids.filter((x) => typeof x === "string" && /^rec[A-Za-z0-9]{14}$/.test(x)))].slice(0, 40);
-  if (!clean.length) return res.status(400).json({ error: "None of the selected properties could be shared. Refresh the page and pick them again." });
-  const days = Math.max(1, Number(SHARE_DAYS) || 30);
-  const tok = makeToken({ i: clean, c: String(client).trim().slice(0, 80), ce: String(clientEmail).trim().slice(0, 120),
+  if (!clean.length) return fail(400, "None of the selected properties could be shared. Refresh the page and pick them again.");
+  const days = Math.max(1, Number(SHARE_DAYS) || 30), name = String(client).trim().slice(0, 80);
+  const tok = makeToken({ i: clean, c: name, ce: String(clientEmail).trim().slice(0, 120),
     cp: String(clientPhone).trim().slice(0, 30), t: Date.now(), m: String(note).slice(0, 600),
     b: Number.isInteger(br) && br >= 0 && br <= 4 ? br : -1, e: Date.now() + days * 864e5 });
-  const base = (PUBLIC_URL || `${req.protocol}://${req.get("host")}`).replace(/\/$/, "");
+  const base = baseUrl(req);
   let url = `${base}/s/${tok}`, short = "";
   if (LINKS_FILE) {
-    const wanted = slugify(slug);
-    if (String(slug).trim()) {
-      if (!SLUG_RE.test(wanted) || RESERVED.has(wanted)) return res.status(400).json({ error: "Link name: use 3 to 40 letters, numbers or dashes." });
-      if (links[wanted]) return res.status(409).json({ error: `"${wanted}" is already used for another list. Try another link name.` });
+    const wanted = slugify(slug), root = slugify(name) || "list";
+    if (extra.random) {
+      do short = `${root.slice(0, 32).replace(/-+$/, "")}-${crypto.randomBytes(4).toString("hex").slice(0, 7)}`; while (links[short]);
+    } else if (String(slug).trim()) {
+      if (!SLUG_RE.test(wanted) || RESERVED.has(wanted)) return fail(400, "Link name: use 3 to 40 letters, numbers or dashes.");
+      if (links[wanted]) return fail(409, `"${wanted}" is already used for another list. Try another link name.`);
       short = wanted;
     } else {
-      const root = slugify(client) || "list";
       short = SLUG_RE.test(root) && !RESERVED.has(root) && !links[root] ? root : "";
       for (let n = 2; !short; n++) { const c = `${root.slice(0, 34)}-${n}`; if (!links[c]) short = c; }
     }
-    links[short] = { tok, c: String(client).trim().slice(0, 80), at: Date.now() };
+    links[short] = { tok, c: name, at: Date.now(), ...(extra.deal ? { deal: extra.deal } : {}), ...(extra.log ? { log: String(extra.log).slice(0, 2000) } : {}) };
     try { saveLinks(); url = `${base}/${short}`; }
     catch (e) { console.error("Could not save short link:", e.message); delete links[short]; short = ""; }
   }
-  res.json({ url, short, longUrl: `${base}/s/${tok}`, count: clean.length, expiresDays: days,
+  return { status: 200, body: { url, short, longUrl: `${base}/s/${tok}`, count: clean.length, expiresDays: days,
     emailReady: !!RESEND_API_KEY,
-    agent: { name: AGENT_NAME, phone: AGENT_PHONE, email: AGENT_EMAIL, brand: BRAND_NAME, rebate: REBATE } });
-});
+    agent: { name: AGENT_NAME, phone: AGENT_PHONE, email: AGENT_EMAIL, brand: BRAND_NAME, rebate: REBATE } } };
+}
+const digits = (v) => String(v || "").replace(/\D/g, "").slice(-10);
+function listInfo(req, slug) {
+  const r = links[slug], t = readToken(r.tok) || {};
+  return { link_name: slug, url: `${baseUrl(req)}/${slug}`, client: r.c, phone: t.cp || "", email: t.ce || "", created_at: new Date(r.at).toISOString(), apartments: (t.i || []).length,
+    pipedrive_deal_id: r.deal || null, texted_at: r.texted || "", emailed_at: r.emailed || "", log: r.log || "", active: !r.off && !!t.i };
+}
+function findLists(req, q) {
+  const ph = digits(q.phone), name = String(q.client || "").trim().toLowerCase();
+  if (q.phone && ph.length < 10) return [];
+  return Object.keys(links).map((s) => listInfo(req, s)).filter((l) => (!ph || digits(l.phone) === ph) && (!name || String(l.client).toLowerCase().includes(name))
+    && (!q.pipedrive_deal_id || l.pipedrive_deal_id === q.pipedrive_deal_id) && (!q.link_name || l.link_name === String(q.link_name).toLowerCase()))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+function updateList(req, u) {
+  const s = String(u.link_name).toLowerCase();
+  if (!Object.hasOwn(links, s)) return null;
+  const old = links[s], r = { ...old };
+  if (u.texted_at !== undefined) r.texted = u.texted_at.slice(0, 60);
+  if (u.emailed_at !== undefined) r.emailed = u.emailed_at.slice(0, 60);
+  if (u.log) r.log = `${r.log ? `${r.log}\n` : ""}${u.log}`.slice(-4000);
+  if (u.active !== undefined) r.off = !u.active;
+  links[s] = r;
+  try { saveLinks(); } catch (e) { links[s] = old; throw new Error("The change couldn't be saved."); }
+  return listInfo(req, s);
+}
+app.post("/api/shares", (req, res) => { const r = createList(req, req.body); res.status(r.status).json(r.body); });
 
 // Email a share link straight to the client (team only — behind the login)
 app.post("/api/shares/email", async (req, res) => {
