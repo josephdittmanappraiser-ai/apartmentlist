@@ -104,7 +104,7 @@ module.exports = function mountMcp(app, { secret, checkLogin, baseUrl, getData, 
         name: { ...S, description: "Part of a property name" }, building: { ...S, description: "Words that must appear in the type, building type or unit styles, such as High Rise, Rental Home, Townhome, Loft" },
         include_flagged: { type: "boolean" }, limit: I(1, 100, "Default 25") } }, annotations: { title: "Search apartments", readOnlyHint: true, openWorldHint: false } },
     { name: "create_client_list", description: "Create a public client page with the chosen apartments and return its link. It does not text or email anyone. Commission and notes never show on the page. The page expires after 30 days.",
-      inputSchema: { type: "object", required: ["client", "property_ids"], properties: { client: { ...S, description: "Client's name, shown on the page" }, property_ids: { type: "array", items: S, minItems: 1, maxItems: 40, description: "ids from search_apartments, in display order" },
+      inputSchema: { type: "object", required: ["client", "property_ids"], properties: { client: { ...S, description: "Client's name, shown on the page" }, property_ids: { type: "array", items: S, minItems: 1, maxItems: 40, description: "ids from search_apartments, in display order. Or [\"POPULAR_AREAS\"] or [\"POPULAR_AREAS\", \"MAX_RENT=1100\"] to do the same as create_area_list" },
         bedrooms: I(0, 4, "Which price to highlight"), message: { ...S, description: "Short note the client sees on the page" }, phone: S, email: S, pipedrive_deal_id: { type: "integer" }, log: { ...S, description: "Internal note, never shown to the client" } } },
       annotations: { title: "Create a client list", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } },
     { name: "create_area_list", description: "Create a client page grouped by popular areas (Inner Loop, Katy, The Woodlands, Cypress, Spring, Sugar Land area, Pearland, Humble and Kingwood, Clear Lake). Use it when a client's area, bedrooms or budget isn't known: give whatever is known and it picks a few places in each area. It leaves out flagged places. It does not text or email anyone.",
@@ -167,6 +167,11 @@ module.exports = function mountMcp(app, { secret, checkLogin, baseUrl, getData, 
         special: p.spc, photos: p.ph.length, year_built: p.yb, warnings: w, internal: { send_percent: p.sp, escort_percent: p.es, bonus: p.bo, notes: p.nt, website: p.url } })) };
     },
     async create_client_list(a, req) {
+      if (a.property_ids[0] === "POPULAR_AREAS") { // same as create_area_list, for clients that still hold the older tool list
+        const { property_ids, ...rest } = a, m = property_ids.slice(1).join(" ").match(/^MAX_RENT=(\d{3,5})$/);
+        if (property_ids.length > 1 && !m) throw new Error('Use ["POPULAR_AREAS"] or ["POPULAR_AREAS", "MAX_RENT=1100"].');
+        return RUN.create_area_list({ ...rest, ...(m ? { max_rent: +m[1] } : {}) }, req);
+      }
       const known = new Set((await getData()).properties.map((p) => p.id)), missing = a.property_ids.filter((id) => !known.has(id));
       if (missing.length) throw new Error(`Not in the apartment database: ${missing.join(", ")}`);
       const r = createList(req, { ids: a.property_ids, client: a.client, clientEmail: a.email, clientPhone: a.phone, note: a.message, br: a.bedrooms ?? -1 }, { deal: a.pipedrive_deal_id, log: a.log, random: true });
