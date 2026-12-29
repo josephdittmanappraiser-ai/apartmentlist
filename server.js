@@ -9,6 +9,7 @@ const {
   AIRTABLE_TOKEN,                     // Airtable personal access token (data.records:read on this base)
   AIRTABLE_BASE_ID = "appbBEzby4dMTvMMl",
   AIRTABLE_TABLE_ID = "tbl3Bn3jnoZrXiOMu",
+  AIRTABLE_LISTS_TABLE_ID = "tblR9SMSuIE75a1rK", // "Client Lists": pages made automatically from Pipedrive; "" turns them off
   SITE_USER = "team",
   SITE_PASSWORD,                      // required: the login for the site
   CACHE_MINUTES = "15",
@@ -57,7 +58,7 @@ function readToken(tok) {
 }
 const clientView = (p) => ({
   id: p.id, n: p.n, sm: p.sm, c: p.c, z: p.z, a: p.a, yb: p.yb, rn: p.rn, br: p.br, p: p.p,
-  spc: p.spc, type: p.type, ph: p.ph, vid: p.vid,
+  spc: specialExpired(p.spc) ? "" : p.spc, type: p.type, ph: p.ph, vid: p.vid,
 });
 // --- Short links: /tierra-johnson -> a signed share token, saved on the Railway volume ---
 const LINKS_FILE = DATA_DIR ? path.join(DATA_DIR, "links.json") : "";
@@ -71,12 +72,62 @@ function saveLinks() { const tmp = LINKS_FILE + ".tmp"; fs.writeFileSync(tmp, JS
 const RESERVED = new Set(["api", "s", "healthz", "share", "index", "login", "admin", "static", "public", "favicon", "robots", "assets"]);
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/;
 const slugify = (v) => String(v || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
+// --- Automatic lists: rows in the Airtable "Client Lists" table -> client pages, no login or token needed ---
+const L = {
+  slug: "fldMDG3uMFOf1KWVF", client: "fldS5JjCqJ0aGRcHY", email: "fldl6QsX4yZqvN7ms", phone: "fldcZzf0C6LztejHq",
+  ids: "fld6NilmUR8NMMef5", br: "fldquZ138tzCT7VIJ", note: "fldaEJd5cAz2oMk89", expires: "fldw7OHAqD0cneX79", status: "fld39oLwBMyCghFBr",
+};
+let auto = { at: 0, map: new Map(), pending: null };
+function toList(rec) {
+  const f = rec.fields || {};
+  const slug = String(f[L.slug] || "").trim().toLowerCase();
+  const i = [...new Set(String(f[L.ids] || "").match(/\brec[A-Za-z0-9]{14}\b/g) || [])].slice(0, 40);
+  const status = f[L.status] && typeof f[L.status] === "object" ? f[L.status].name : f[L.status];
+  if (!SLUG_RE.test(slug) || RESERVED.has(slug) || !i.length || status === "Off") return null;
+  const end = f[L.expires] ? Date.parse(`${f[L.expires]}T23:59:59-06:00`) : 0;
+  const b = f[L.br];
+  return [slug, {
+    i, c: String(f[L.client] || "").trim().slice(0, 80), ce: String(f[L.email] || "").trim().slice(0, 120),
+    cp: String(f[L.phone] || "").trim().slice(0, 30), m: String(f[L.note] || "").slice(0, 600),
+    b: Number.isInteger(b) && b >= 0 && b <= 4 ? b : -1, t: Date.parse(rec.createdTime) || 0, e: end || 0,
+  }];
+}
+async function autoList(slug) {
+  if (!AIRTABLE_LISTS_TABLE_ID || !SLUG_RE.test(slug) || RESERVED.has(slug)) return null;
+  // Known links are re-read every minute; unknown names at most every 10 seconds, so guessing can't flood Airtable
+  if (Date.now() - auto.at > (auto.map.has(slug) ? 60e3 : 10e3)) {
+    auto.pending ||= fetchAllRecords(AIRTABLE_LISTS_TABLE_ID)
+      .then((recs) => { auto.map = new Map(recs.map(toList).filter(Boolean)); })
+      .catch((e) => console.error("Could not read Client Lists:", e.message)) // keep serving the last copy
+      .finally(() => { auto.at = Date.now(); auto.pending = null; });
+    await auto.pending;
+  }
+  const t = auto.map.get(slug);
+  return t ? (t.e && Date.now() > t.e ? { expired: true } : t) : null;
+}
 // A token or a short-link name -> { t: token contents, tok, slug }
-function resolve(id) {
+async function resolve(id) {
   id = String(id || "");
   if (id.includes(".")) return { t: readToken(id), tok: id, slug: "" };
-  const rec = links[id.toLowerCase()];
-  return rec ? { t: readToken(rec.tok), tok: rec.tok, slug: id.toLowerCase() } : { t: null };
+  const slug = id.toLowerCase();
+  if (Object.hasOwn(links, slug)) return { t: readToken(links[slug].tok), tok: links[slug].tok, slug };
+  return { t: await autoList(slug), slug };
+}
+
+// Specials whose own dates have all passed ("move in by 11/30") are left off client pages
+const MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
+function specialExpired(text, now = Date.now()) {
+  const ends = [];
+  const push = (m, d, y) => {
+    if (!(m >= 1 && m <= 12 && d >= 1 && d <= 31)) return;
+    if (y) { ends.push(Date.UTC(y < 100 ? 2000 + y : y, m - 1, d + 1, 6)); return; }
+    const yr = new Date(now).getUTCFullYear(); // no year given: use the nearest one
+    ends.push([yr - 1, yr, yr + 1].map((v) => Date.UTC(v, m - 1, d + 1, 6)).sort((a, b) => Math.abs(a - now) - Math.abs(b - now))[0]);
+  };
+  const s = String(text || "");
+  for (const m of s.matchAll(/(?<![\d\/$.])(\d{1,2})\/(\d{1,2})(?:\/(\d{4}|\d{2}))?(?![\d\/])/g)) push(+m[1], +m[2], +(m[3] || 0));
+  for (const m of s.matchAll(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(20\d{2}))?/gi)) push(MONTHS.indexOf(m[1].toLowerCase()) + 1, +m[2], +(m[3] || 0));
+  return ends.length > 0 && ends.every((e) => e < now);
 }
 
 // --- Tour requests from client pages -> email to the team ---
@@ -99,7 +150,7 @@ async function sendEmail({ to, subject, html, text, replyTo, bcc }) {
   if (!r.ok) throw new Error(`Email failed ${r.status}: ${await r.text()}`);
 }
 app.post("/api/share/:token/tour", async (req, res) => {
-  const { t, slug } = resolve(req.params.token);
+  const { t, slug } = await resolve(req.params.token);
   if (!t) return res.status(404).json({ error: "This link isn't valid." });
   if (t.expired) return res.status(410).json({ error: "This link has expired." });
   const b = req.body || {};
@@ -149,7 +200,7 @@ app.post("/api/share/:token/tour", async (req, res) => {
 
 app.get("/s/:token", (req, res) => res.set("Cache-Control", "no-cache").sendFile(path.join(__dirname, "public", "share.html")));
 app.get("/api/share/:token", async (req, res) => {
-  const { t } = resolve(req.params.token);
+  const { t } = await resolve(req.params.token);
   if (!t) return res.status(404).json({ error: "This link isn't valid." });
   if (t.expired) return res.status(410).json({ error: "This link has expired. Ask your agent for a new one." });
   try {
@@ -169,9 +220,9 @@ const safeEq = (a, b) => {
   const x = Buffer.from(String(a)), y = Buffer.from(String(b));
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
-app.get("/:slug", (req, res, next) => {
+app.get("/:slug", async (req, res, next) => {
   const s = req.params.slug.toLowerCase();
-  if (!links[s]) return next();
+  if (!Object.hasOwn(links, s) && !(await autoList(s))) return next();
   res.set("Cache-Control", "no-cache").sendFile(path.join(__dirname, "public", "share.html"));
 });
 app.use((req, res, next) => {
@@ -190,11 +241,11 @@ let cache = { at: 0, data: null, pending: null };
 const num = (v) => (v === undefined || v === null || v === "" ? null : Number(v));
 const sel = (v) => (v && typeof v === "object" ? v.name : v) || "";
 
-async function fetchAllRecords() {
+async function fetchAllRecords(table = AIRTABLE_TABLE_ID) {
   const out = [];
   let offset;
   do {
-    const url = new URL(`https://api.airtable.com/v0/${AIRTABLE_BASE_ID}/${AIRTABLE_TABLE_ID}`);
+    const url = new URL(`https://api.airtable.com/v0/${AIRTABLE_BASE_ID}/${table}`);
     url.searchParams.set("pageSize", "100");
     url.searchParams.set("returnFieldsByFieldId", "true");
     // all fields are read so video tour links are found wherever they are kept

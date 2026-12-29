@@ -71,3 +71,8 @@ Until `RESEND_API_KEY` is set, the tour button just opens a text to Joseph inste
 - If Airtable is unreachable, the site keeps showing the last copy it loaded and says so at the top.
 - Everyone you share the password with sees commission, so share it only with your team.
 - Check: http://localhost:3000 after `npm install` and `AIRTABLE_TOKEN=... SITE_PASSWORD=... npm start` if you want to run it on your own computer first.
+
+## Automatic client lists (Pipedrive "Custom List")
+Each row in the Airtable **Client Lists** table is served as a client page at `/<Link name>`. A scheduled Claude task fills the table when "Custom List" is checked on a Pipedrive deal. New rows show within about 10 seconds. Set a row's Status to **Off** to take its page down. The site only reads the table, so no new Railway variables are needed. Set `AIRTABLE_LISTS_TABLE_ID` to an empty value to turn this off.
+
+Specials whose dates have all passed are left off client pages.
