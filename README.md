@@ -78,4 +78,4 @@ Each row in the Airtable **Client Lists** table is served as a client page at `/
 Specials whose dates have all passed are left off client pages.
 
 ## Claude connector (MCP)
-In Claude, add a custom connector with the URL `https://<this site>/mcp`, then sign in with `SITE_USER` and `SITE_PASSWORD`. No new Railway variables are needed. Only Claude's own sign-in address is accepted. Tools: list_areas, search_apartments, create_client_list, find_client_lists, update_client_list. It can't text or email. Changing `SITE_PASSWORD` (or `SHARE_SECRET`) signs every connector out. If `PUBLIC_URL` is set, use that address for the connector.
+In Claude, add a custom connector with the URL `https://<this site>/mcp`, then sign in with `SITE_USER` and `SITE_PASSWORD`. No new Railway variables are needed. Only Claude's own sign-in address is accepted. Tools: list_areas, search_apartments, create_client_list, create_area_list, find_client_lists, update_client_list. It can't text or email. Changing `SITE_PASSWORD` (or `SHARE_SECRET`) signs every connector out. If `PUBLIC_URL` is set, use that address for the connector.

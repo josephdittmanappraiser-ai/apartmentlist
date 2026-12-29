@@ -208,11 +208,13 @@ app.get("/api/share/:token", async (req, res) => {
   try {
     const { properties } = await getData();
     const byId = new Map(properties.map((p) => [p.id, p]));
+    const area = new Map(); let at = 0;
+    for (const [title, n] of t.g || []) for (const id of (t.i || []).slice(at, (at += n))) area.set(id, title);
     res.set("Cache-Control", "no-store").json({
       client: t.c || "", note: t.m || "", br: Number.isInteger(t.b) ? t.b : -1,
       tourForm: !!RESEND_API_KEY, hasContact: !!(t.cp || t.ce),
       agent: { name: AGENT_NAME, phone: AGENT_PHONE, email: AGENT_EMAIL, brand: BRAND_NAME, rebate: REBATE },
-      properties: (t.i || []).map((id) => byId.get(id)).filter(Boolean).map(clientView),
+      properties: (t.i || []).map((id) => byId.get(id)).filter(Boolean).map((p) => (area.has(p.id) ? { ...clientView(p), g: area.get(p.id) } : clientView(p))),
     });
   } catch (e) { console.error(e); res.status(502).json({ error: "Couldn't load these apartments right now. Try again in a minute." }); }
 });
@@ -350,7 +352,8 @@ function createList(req, input, extra = {}) {
   const days = Math.max(1, Number(SHARE_DAYS) || 30), name = String(client).trim().slice(0, 80);
   const tok = makeToken({ i: clean, c: name, ce: String(clientEmail).trim().slice(0, 120),
     cp: String(clientPhone).trim().slice(0, 30), t: Date.now(), m: String(note).slice(0, 600),
-    b: Number.isInteger(br) && br >= 0 && br <= 4 ? br : -1, e: Date.now() + days * 864e5 });
+    b: Number.isInteger(br) && br >= 0 && br <= 4 ? br : -1, e: Date.now() + days * 864e5,
+    ...(extra.groups ? { g: extra.groups } : {}) }); // g: [[area title, number of places], ...] in the order of i
   const base = baseUrl(req);
   let url = `${base}/s/${tok}`, short = "";
   if (LINKS_FILE) {

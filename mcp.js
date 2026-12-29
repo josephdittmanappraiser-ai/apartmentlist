@@ -98,7 +98,7 @@ module.exports = function mountMcp(app, { secret, checkLogin, baseUrl, getData, 
   const TOOLS = [
     { name: "list_areas", description: "Areas in the Houston apartment database: every submarket with its cities, zip codes and number of properties. Use it to turn a client's area words into values for search_apartments.",
       inputSchema: { type: "object", properties: {} }, annotations: { title: "List areas", readOnlyHint: true, openWorldHint: false } },
-    { name: "search_apartments", description: "Search the live apartment database by bedrooms, rent and area. Rents are 'starting from' prices, not confirmed availability. Results include internal commission, notes and warnings: never pass those to a client. Warnings: suspicious_price (likely a wrong price), possible_income_limit (notes mention AMI or income limits), no_commission (locator pay not on file). Results with a warning are left out unless include_flagged is true.",
+    { name: "search_apartments", description: "Search the live apartment database by bedrooms, rent and area. Rents are 'starting from' prices, not confirmed availability. Results include internal commission, notes and warnings: never pass those to a client. Warnings: suspicious_price (likely a wrong price), possible_income_limit (notes mention AMI or income limits), possible_age_limit (may be for seniors), no_commission (locator pay not on file). Results with a warning are left out unless include_flagged is true.",
       inputSchema: { type: "object", required: ["bedrooms"], properties: { bedrooms: I(0, 4, "0 = studio"), max_rent: { type: "number", exclusiveMinimum: 0 }, min_rent: { type: "number", minimum: 0 },
         areas: { type: "array", items: S, maxItems: 40, description: "Submarkets, cities or zip codes exactly as list_areas gives them. Leave out for all of Houston." },
         name: { ...S, description: "Part of a property name" }, building: { ...S, description: "Words that must appear in the type, building type or unit styles, such as High Rise, Rental Home, Townhome, Loft" },
@@ -107,17 +107,42 @@ module.exports = function mountMcp(app, { secret, checkLogin, baseUrl, getData, 
       inputSchema: { type: "object", required: ["client", "property_ids"], properties: { client: { ...S, description: "Client's name, shown on the page" }, property_ids: { type: "array", items: S, minItems: 1, maxItems: 40, description: "ids from search_apartments, in display order" },
         bedrooms: I(0, 4, "Which price to highlight"), message: { ...S, description: "Short note the client sees on the page" }, phone: S, email: S, pipedrive_deal_id: { type: "integer" }, log: { ...S, description: "Internal note, never shown to the client" } } },
       annotations: { title: "Create a client list", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } },
+    { name: "create_area_list", description: "Create a client page grouped by popular areas (Inner Loop, Katy, The Woodlands, Cypress, Spring, Sugar Land area, Pearland, Humble and Kingwood, Clear Lake). Use it when a client's area, bedrooms or budget isn't known: give whatever is known and it picks a few places in each area. It leaves out flagged places. It does not text or email anyone.",
+      inputSchema: { type: "object", required: ["client"], properties: { client: { ...S, description: "Client's name, shown on the page" }, bedrooms: I(0, 4, "Leave out if not known"), max_rent: { type: "number", exclusiveMinimum: 0, description: "Leave out if not known" },
+        per_area: I(1, 4, "Places per area. Default 4"), message: { ...S, description: "Short note the client sees on the page" }, phone: S, email: S, pipedrive_deal_id: { type: "integer" }, log: { ...S, description: "Internal note, never shown to the client" } } },
+      annotations: { title: "Create a popular-areas list", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } },
     { name: "find_client_lists", description: "Find client lists already made, newest first, with whether each was texted or emailed. Check this before sending a client a list.",
       inputSchema: { type: "object", properties: { phone: S, client: S, pipedrive_deal_id: { type: "integer" }, link_name: S, limit: I(1, 50, "Default 10") } }, annotations: { title: "Find client lists", readOnlyHint: true, openWorldHint: false } },
     { name: "update_client_list", description: "Record that a list was texted or emailed, add an internal log line, or turn its page off or back on.",
       inputSchema: { type: "object", required: ["link_name"], properties: { link_name: S, texted_at: S, emailed_at: S, log: S, active: { type: "boolean", description: "false takes the page down" } } },
       annotations: { title: "Update a client list", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
   ];
+  const POPULAR = [
+    ["Inner Loop", ["Inner Loop West & Greenway", "Montrose & Museum District", "Heights", "Downtown & Midtown", "Timbergrove", "Inner Loop East"]],
+    ["Katy", ["Katy & Far West"]], ["The Woodlands", ["Woodlands"]], ["Cypress", ["Cypress/Steeplechase"]], ["Spring", ["Spring & Westfield", "Champions"]],
+    ["Sugar Land, Missouri City & Richmond", ["Sugar Land", "Missouri City", "Richmond & Rosenberg"]], ["Pearland", ["Pearland & Alvin"]],
+    ["Humble & Kingwood", ["Kingwood/Humble/Porter & Lake Houston"]], ["Clear Lake & League City", ["League City & Clear Lake & Dickinson"]],
+  ];
+  // A few places from one area. Known budget: closest under it. Unknown budget: a spread from lower to middle prices.
+  function pickArea(pool, b, max, n) {
+    const size = b ?? 1, photo = (p) => (p.ph.length ? 0 : 1);
+    const fits = pool.filter((p) => p.p[size] != null && (!max || p.p[size] <= max));
+    if (!max) {
+      const s = fits.filter((p) => p.ph.length).length >= n ? fits.filter((p) => p.ph.length) : fits;
+      s.sort((x, y) => x.p[size] - y.p[size]);
+      return [...new Set(Array.from({ length: Math.min(n, s.length) }, (_, i) => s[Math.floor((s.length * 0.7 * i) / n)]))];
+    }
+    const near = (k) => (x, y) => photo(x) - photo(y) || y.p[k] - x.p[k];
+    // Bedrooms unknown: up to half also have a 2-bedroom in budget, so the client sees both sizes
+    const twos = b == null ? fits.filter((p) => p.p[2] != null && p.p[2] <= max).sort(near(2)).slice(0, Math.ceil(n / 2)) : [];
+    return [...twos, ...fits.filter((p) => !twos.includes(p)).sort(near(size))].slice(0, n);
+  }
   const low = (v) => String(v || "").trim().toLowerCase();
   function warnings(p) {
     const w = [], smaller = (i) => Math.max(0, ...p.p.slice(1, i).filter((x) => x != null));
     if ([2, 3, 4].some((i) => p.p[i] != null && p.p[i] < smaller(i) * 0.9)) w.push("suspicious_price");
     if (/\bAMI\b|income[- ](restricted|limit|qualif)|tax credit|LIHTC/i.test(`${p.nt} ${p.spc}`)) w.push("possible_income_limit");
+    if (/senior|active adult|\b(55|62)\s?\+|55 and (older|over|better)/i.test(`${p.n} ${p.nt} ${p.url}`.replace(/seniorlifestyles/i, "senior lifestyles"))) w.push("possible_age_limit");
     if (!p.sp) w.push("no_commission");
     return w;
   }
@@ -148,6 +173,20 @@ module.exports = function mountMcp(app, { secret, checkLogin, baseUrl, getData, 
       if (r.status !== 200) throw new Error(r.body.error);
       if (!r.body.short) throw new Error("The page couldn't be saved. Check that the Railway volume is attached.");
       return { url: r.body.url, link_name: r.body.short, apartments: r.body.count, expires_in_days: r.body.expiresDays };
+    },
+    async create_area_list(a, req) {
+      const all = (await getData()).properties.filter((p) => !warnings(p).length), ids = [], groups = [], areas = [];
+      for (const [title, subs] of POPULAR) {
+        const got = pickArea(all.filter((p) => subs.includes(p.sm)), a.bedrooms, a.max_rent, a.per_area || 4);
+        if (!got.length) continue;
+        ids.push(...got.map((p) => p.id)); groups.push([title, got.length]);
+        areas.push({ area: title, places: got.map((p) => ({ name: p.n, studio: p.p[0], br1: p.p[1], br2: p.p[2], br3: p.p[3], br4: p.p[4] })) });
+      }
+      if (ids.length < 3) throw new Error("Fewer than 3 places fit in the popular areas. Try a higher max_rent or leave out bedrooms.");
+      const r = createList(req, { ids, client: a.client, clientEmail: a.email, clientPhone: a.phone, note: a.message, br: a.bedrooms ?? -1 }, { deal: a.pipedrive_deal_id, log: a.log, random: true, groups });
+      if (r.status !== 200) throw new Error(r.body.error);
+      if (!r.body.short) throw new Error("The page couldn't be saved. Check that the Railway volume is attached.");
+      return { url: r.body.url, link_name: r.body.short, apartments: r.body.count, expires_in_days: r.body.expiresDays, areas };
     },
     async find_client_lists(a, req) { return { lists: findLists(req, a).slice(0, a.limit || 10) }; },
     async update_client_list(a, req) { const r = updateList(req, a); if (!r) throw new Error("No client list has that link name."); return r; },
@@ -181,7 +220,7 @@ module.exports = function mountMcp(app, { secret, checkLogin, baseUrl, getData, 
     if (m.id === undefined || typeof m.method !== "string") return res.status(202).end(); // notifications and responses
     const ok = (result) => res.json({ jsonrpc: "2.0", id: m.id, result });
     if (m.method === "initialize") return ok({ protocolVersion: VERSIONS.includes(m.params?.protocolVersion) ? m.params.protocolVersion : VERSIONS[1], capabilities: { tools: {} }, serverInfo: { name: "high-risers-apartments", title: `${brand} Apartments`, version: "1.0.0" },
-      instructions: "Houston apartments only. To make a client list: list_areas, search_apartments, create_client_list. Commission, notes and warnings are internal; never tell a client. This server sends no texts or emails." });
+      instructions: "Houston apartments only. To make a client list: list_areas, search_apartments, create_client_list. When the area, bedrooms or budget is unknown: create_area_list. Commission, notes and warnings are internal; never tell a client. This server sends no texts or emails." });
     if (m.method === "ping") return ok({});
     if (m.method === "tools/list") return ok({ tools: TOOLS });
     if (m.method !== "tools/call") return err(-32601, "Method not found");

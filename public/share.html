@@ -59,6 +59,10 @@ a{color:inherit}
 .secH h2{margin:0;font-size:20px;font-weight:900}
 .secH span{color:var(--mute);font-size:13px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}
+.areaH{grid-column:1/-1;margin:14px 0 -4px;padding-top:6px;border-top:3px solid var(--gold);font-size:22px;font-weight:900;scroll-margin-top:12px}
+.areas[hidden]{display:none}
+.areas{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}
+.areas a{background:var(--dark);color:#fff;text-decoration:none;font-weight:700;font-size:14.5px;border-radius:999px;padding:10px 15px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 4px 14px rgba(0,0,0,.04)}
 .pw{position:relative}
 .strip{display:flex;gap:2px;overflow-x:auto;scroll-snap-type:x mandatory;height:215px;background:#ece9e2}
@@ -202,7 +206,7 @@ a{color:inherit}
 <div class="perks"><div class="row" id="perks"></div></div>
 <div class="note" id="noteWrap" style="display:none"></div>
 <div class="ref" id="ref"></div>
-<div class="wrap"><div class="secH"><h2 id="secTitle">Hand-picked for you</h2><span id="secSub"></span></div><div class="cards" id="cards"></div></div>
+<div class="wrap"><div class="secH"><h2 id="secTitle">Hand-picked for you</h2><span id="secSub"></span></div><nav class="areas" id="areas" aria-label="Areas on this list" hidden></nav><div class="cards" id="cards"></div></div>
 <div class="how" id="how"></div>
 <div class="final" id="final"></div>
 <div class="fine" id="fine"></div>
@@ -285,7 +289,14 @@ fetch('/api/share/'+encodeURIComponent(token),{cache:'no-store'}).then(async r=>
         <div class="cta">${(SH.tourForm||tour)?`<button class="btn gold tourBtn" data-k="${k}">Tour with ${esc(first)}${reb?' & get up to '+esc(reb)+' back':''}</button>`:''}<small>List ${esc(by)} as your locator</small></div></div></div>`;
     });
     const promo=`<div class="promo">${reb?`<div class="big">Up to ${esc(reb)}</div>`:''}<h3>${reb?`Get up to ${esc(reb)} back`:'Want more options?'}</h3><p>${reb?`Lease any of these through ${esc(by)} and get a rebate after you move in. It costs you nothing extra.`:`${esc(first)} can find more places that fit.`}</p>${A.phone?`<a class="btn gold" href="${esc(smsHref(A.phone,'Hi '+first+"! I have questions about the rebate and these apartments."))}">Text ${esc(first)}</a>`:''}</div>`;
-    const out=[];cards.forEach((c,i)=>{out.push(c);if(i===1||(i>1&&(i-1)%4===0&&i<cards.length-1))out.push(promo);});
+    const titles=[...new Set(P.map(p=>p.g).filter(Boolean))];
+    if(titles.length>1){
+      $('secTitle').textContent='Popular areas around Houston';
+      $('areas').innerHTML=titles.map((t,i)=>`<a href="#area-${i}">${esc(t)}</a>`).join('');$('areas').hidden=false;
+    }
+    const out=[];cards.forEach((c,i)=>{
+      if(titles.length>1&&P[i].g&&P[i].g!==(P[i-1]||{}).g)out.push(`<h2 class="areaH" id="area-${titles.indexOf(P[i].g)}">${esc(P[i].g)}</h2>`);
+      out.push(c);if(i===1||(i>1&&(i-1)%4===0&&i<cards.length-1))out.push(promo);});
     if(cards.length<2)out.push(promo);
     $('cards').innerHTML=out.join('');
   }
